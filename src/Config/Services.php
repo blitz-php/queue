@@ -67,6 +67,16 @@ class Services extends BaseServices
                 $logger->withoutContext();
             }
 
+            if (method_exists(static::class, 'context')) {
+                $context = static::context();
+
+                if (method_exists($context, 'flush')) {
+                    $context->flush();
+                } elseif (method_exists($context, 'clearAll')) {
+                    $context->clearAll();
+                }
+            }
+
             $db = static::database();
 
             if (method_exists($db, 'getConnections')) {

@@ -39,6 +39,11 @@ abstract class Queue implements QueueContract
     use InteractsWithTime;
 
     /**
+     * Clé réservée dans le payload pour la propagation du contexte d'exécution.
+     */
+    public const CONTEXT_PAYLOAD_KEY = 'blitzphp:context';
+
+    /**
      * Conteneur d'injection de dépendances.
      */
     protected ContainerInterface $container;
@@ -299,6 +304,14 @@ abstract class Queue implements QueueContract
      */
     protected function withCreatePayloadHooks(string $queue, array $payload): array
     {
+        if (! array_key_exists(self::CONTEXT_PAYLOAD_KEY, $payload) && function_exists('context')) {
+            $context = context();
+
+            if (method_exists($context, 'dehydrate') && null !== ($dehydrated = $context->dehydrate())) {
+                $payload[self::CONTEXT_PAYLOAD_KEY] = $dehydrated;
+            }
+        }
+
         if (! empty(static::$createPayloadCallbacks)) {
             foreach (static::$createPayloadCallbacks as $callback) {
                 $payload = array_merge($payload, $callback($this->getConnectionName(), $queue, $payload));

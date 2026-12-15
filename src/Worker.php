@@ -19,6 +19,7 @@ use BlitzPHP\Queue\Enums\WorkerStopReason;
 use BlitzPHP\Queue\Events\QueueEventManager;
 use BlitzPHP\Queue\Exceptions\MaxAttemptsExceededException;
 use BlitzPHP\Queue\Exceptions\TimeoutExceededException;
+use BlitzPHP\Queue\Queue as QueueBase;
 use BlitzPHP\Utilities\Date;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 // use BlitzPHP\Database\DetectsLostConnections; // disponible uniquement dans blitz-php/database 1.1
@@ -414,6 +415,8 @@ class Worker
     public function process(string $connectionName, Job $job, WorkerOptions $options): void
     {
         try {
+            $this->hydrateContext($job);
+
             // Événement « avant job » puis contrôle du nombre maximal de tentatives.
             $this->raiseBeforeJobEvent($connectionName, $job);
 
@@ -439,6 +442,16 @@ class Worker
             $this->handleJobException($connectionName, $job, $options, $e);
         } finally {
             $this->events->jobAttempted($connectionName, $job, $exceptionOccurred ?? null);
+        }
+    }
+
+    /**
+     * Hydrate le contexte global à partir des données embarquées dans le payload du job.
+     */
+    protected function hydrateContext(Job $job): void
+    {
+        if (function_exists('context') && method_exists($context = context(), 'hydrate')) {
+            $context->hydrate($job->payload()[QueueBase::CONTEXT_PAYLOAD_KEY] ?? null);
         }
     }
 

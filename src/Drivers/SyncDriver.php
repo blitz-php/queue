@@ -144,21 +144,33 @@ class SyncDriver extends Queue implements QueueContract, ConnectorInterface
     {
         $queueJob = $this->resolveJob($this->createPayload($job, $queue, $data), $queue);
 
-        try {
-            $this->raiseBeforeJobEvent($queueJob);
+        $run = function () use ($queueJob): int {
+            try {
+                $this->raiseBeforeJobEvent($queueJob);
 
-            $queueJob->fire();
+                $queueJob->fire();
 
-            $this->raiseAfterJobEvent($queueJob);
-        } catch (Throwable $e) {
-            $exceptionOccurred = $e;
+                $this->raiseAfterJobEvent($queueJob);
+            } catch (Throwable $e) {
+                $exceptionOccurred = $e;
 
-            $this->handleException($queueJob, $e);
-        } finally {
-            $this->raiseJobAttemptedEvent($queueJob, $exceptionOccurred ?? null);
+                $this->handleException($queueJob, $e);
+            } finally {
+                $this->raiseJobAttemptedEvent($queueJob, $exceptionOccurred ?? null);
+            }
+
+            return 0;
+        };
+
+        if (function_exists('context') && method_exists($ctx = context(), 'hydrate') && method_exists($ctx, 'scope')) {
+            return $ctx->scope(function () use ($ctx, $queueJob, $run): int {
+                $ctx->hydrate($queueJob->payload()[self::CONTEXT_PAYLOAD_KEY] ?? null);
+
+                return $run();
+            });
         }
 
-        return 0;
+        return $run();
     }
 
     /**
