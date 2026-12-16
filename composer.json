@@ -14,11 +14,11 @@
     ],
     "require": {
         "php": "^8.2",
-        "blitz-php/database": "^0.8.3"
+        "blitz-php/database": "^1.4"
     },
     "require-dev": {
-        "blitz-php/coding-standard": "^1.4",
-        "blitz-php/framework": "^0.12.4",
+        "blitz-php/coding-standard": "^1.6",
+        "blitz-php/framework": "^1.0",
         "kahlan/kahlan": "^6.0",
         "phpstan/phpstan": "^2.1",
 		"predis/predis": "^2.0 || ^3.0",
