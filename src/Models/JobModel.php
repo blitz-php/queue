@@ -51,13 +51,23 @@ class JobModel extends Model
     {
         assert($db instanceof BaseConnection);
 
-        $this->table      = $config['table'];
+        $this->table      = $config['table'] ?? 'queue_jobs';
         $this->retryAfter = $config['retry_after'] ?? 60;
 
-        // Désactive le mode transaction strict
-        $db->transStrict(false);
+        // Désactive le mode transaction strict si disponible sur le pilote DB
+        if (method_exists($db, 'transStrict')) {
+            $db->transStrict(false);
+        }
 
         parent::__construct($resolver, $db);
+    }
+
+    /**
+     * Retourne une nouvelle instance de query builder pour la table des jobs.
+     */
+    public function freshQuery(): BaseBuilder
+    {
+        return $this->db->table($this->table);
     }
 
     /**
@@ -65,7 +75,7 @@ class JobModel extends Model
      */
     public function size(string $queue): int
     {
-        return $this->builder()
+        return $this->freshQuery()
             ->where('queue', $queue)
             ->count();
     }
@@ -75,7 +85,7 @@ class JobModel extends Model
      */
     public function pendingSize(string $queue): int
     {
-        return $this->builder()
+        return $this->freshQuery()
             ->where('queue', $queue)
             ->where('available_at <=', $this->currentTime())
             ->whereNull('reserved_at')
@@ -87,8 +97,8 @@ class JobModel extends Model
      */
     public function delayedSize(string $queue): int
     {
-        return $this->builder()
-            ->where('queue', ${$queue})
+        return $this->freshQuery()
+            ->where('queue', $queue)
             ->where('available_at >', $this->currentTime())
             ->whereNull('reserved_at')
             ->count();
@@ -99,8 +109,8 @@ class JobModel extends Model
      */
     public function reservedSize(string $queue): int
     {
-        return $this->builder()
-            ->where('queue', ${$queue})
+        return $this->freshQuery()
+            ->where('queue', $queue)
             ->whereNotNull('reserved_at')
             ->count();
     }
@@ -110,7 +120,7 @@ class JobModel extends Model
      */
     public function pendingJobs(string $queue): array
     {
-        return $this->builder()
+        return $this->freshQuery()
             ->where('queue', $queue)
             ->where('available_at <=', $this->currentTime())
             ->whereNull('reserved_at')
@@ -122,7 +132,7 @@ class JobModel extends Model
      */
     public function delayedJobs(string $queue): array
     {
-        return $this->builder()
+        return $this->freshQuery()
             ->where('queue', $queue)
             ->where('available_at >', $this->currentTime())
             ->whereNull('reserved_at')
@@ -134,7 +144,7 @@ class JobModel extends Model
      */
     public function reservedJobs(string $queue): array
     {
-        return $this->builder()
+        return $this->freshQuery()
             ->where('queue', $queue)
             ->whereNotNull('reserved_at')
             ->all();
@@ -145,7 +155,7 @@ class JobModel extends Model
      */
     public function creationTimeOfOldestPendingJob(string $queue): ?int
     {
-        return $this->builder()
+        return $this->freshQuery()
             ->where('queue', $queue)
             ->where('available_at <=', $this->currentTime())
             ->whereNull('reserved_at')
@@ -158,7 +168,7 @@ class JobModel extends Model
      */
     public function pushToDatabase(array $data): mixed
     {
-        $this->builder()->insert($data);
+        $this->freshQuery()->insert($data);
 
         return $this->db->lastId($this->table);
     }
@@ -168,7 +178,7 @@ class JobModel extends Model
      */
     public function getNextAvailableJob(string $queue): ?object
     {
-        return $this->builder()
+        return $this->freshQuery()
             // ->lock($this->getLockForPopping()) disponible uniquement avec blitz-php/database > 1.2
             ->where('queue', $queue)
             ->where(function ($query) {
@@ -187,8 +197,8 @@ class JobModel extends Model
     public function deleteReserved(string $queue, string $id): void
     {
         $this->db->transaction(function () use ($id) {
-            if ($this/* ->lockForUpdate() */ ->where('id', $id)->first()) {
-                $this->where('id', $id)->delete();
+            if ($this->freshQuery()->where('id', $id)->first()) {
+                $this->freshQuery()->where('id', $id)->delete();
             }
         });
     }
@@ -196,11 +206,9 @@ class JobModel extends Model
     /**
      * Supprime tous les jobs de la file.
      */
-    public function clear(string $queue): bool
+    public function clear(string $queue): int
     {
-        $this->builder()->where('queue', $queue)->delete();
-
-        return true;
+        return (int) $this->freshQuery()->where('queue', $queue)->delete();
     }
 
     /**

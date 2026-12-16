@@ -11,7 +11,6 @@
 
 namespace BlitzPHP\Queue;
 
-use BlitzPHP\Cache\Cache;
 use BlitzPHP\Contracts\Cache\CacheInterface;
 use BlitzPHP\Contracts\Container\ContainerInterface;
 use BlitzPHP\Contracts\Event\EventManagerInterface;
@@ -45,12 +44,12 @@ class Manager implements Factory, Monitor
     /**
      * Gestionnaire d'événements de la file.
      */
-    protected QueueEventManager $queueEventManager;
+    protected ?QueueEventManager $queueEventManager = null;
 
     /**
      * Cache applicatif (pause / redémarrage des workers).
      */
-    protected Cache $cache;
+    protected CacheInterface $cache;
 
     /**
      * Gestionnaire d'événements de l'application.
@@ -165,6 +164,14 @@ class Manager implements Factory, Monitor
     }
 
     /**
+     * Alias de `driver()` pour résoudre une connexion de file d'attente.
+     */
+    public function connection(string|UnitEnum|null $name = null): QueueContract
+    {
+        return $this->driver($name);
+    }
+
+    /**
      * Instancie une connexion à partir de sa configuration.
      *
      * @throws InvalidArgumentException
@@ -188,7 +195,13 @@ class Manager implements Factory, Monitor
      */
     public function pause(string $connection, string $queue): void
     {
-        $this->cache->forever("blitzphp-queue-paused-{$connection}-{$queue}", true);
+        $key = "blitzphp-queue-paused-{$connection}-{$queue}";
+
+        if (method_exists($this->cache, 'forever')) {
+            $this->cache->forever($key, true);
+        } else {
+            $this->cache->set($key, true, 0);
+        }
 
         $this->queueEventManager()->queuePaused($connection, $queue);
     }
@@ -198,7 +211,9 @@ class Manager implements Factory, Monitor
      */
     public function pauseFor(string $connection, string $queue, DateInterval|DateTimeInterface|int $ttl): void
     {
-        $convertedTtl = $ttl instanceof DateTimeInterface ? $ttl->getTimestamp() : $ttl;
+        $convertedTtl = $ttl instanceof DateTimeInterface
+            ? max(1, $ttl->getTimestamp() - time())
+            : $ttl;
 
         $this->cache->set("blitzphp-queue-paused-{$connection}-{$queue}", true, $convertedTtl);
 

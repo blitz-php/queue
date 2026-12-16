@@ -198,7 +198,7 @@ class QueueEventManager
             connection: $connection,
             queue     : $queue,
             metadata  : array_merge([
-                'job_class' => $job->payload['job'],
+                'job_class' => $job->payload()['job'] ?? $job->resolveName(),
                 'job'       => $job,
             ], $metadata),
         ));
@@ -244,7 +244,7 @@ class QueueEventManager
     /**
      * Émet l'événement de bascule (failover) vers une autre connexion.
      */
-    public function queueFailedOver(string $connection, string $job, Throwable $e): void
+    public function queueFailedOver(string $connection, object|string $job, Throwable $e): void
     {
         $this->events->emit(new QueueEvent(
             type      : self::QUEUE_FAILED_OVER,

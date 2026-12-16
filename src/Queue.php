@@ -108,9 +108,9 @@ abstract class Queue implements QueueContract
     /**
      * {@inheritDoc}
      */
-    public function clear(string $queue): bool
+    public function clear(string $queue): bool|int
     {
-        return true;
+        return 0;
     }
 
     /**

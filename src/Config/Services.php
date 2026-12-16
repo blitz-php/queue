@@ -33,13 +33,13 @@ class Services extends BaseServices
      */
     public static function queue(array $config = [], bool $shared = true): Manager
     {
-        if (true === $shared && isset(static::$instances[Manager::class])) {
-            return static::$instances[Manager::class];
+        if ($shared) {
+            return static::sharedInstance('queue', $config);
         }
 
         $config = $config === [] ? config('queue', []) : $config;
 
-        return static::$instances[Manager::class] = new Manager(
+        return new Manager(
             static::container(),
             Config::fromArray($config),
         );
@@ -50,11 +50,13 @@ class Services extends BaseServices
      */
     public static function worker(bool $shared = true): Worker
     {
-        if (true === $shared && isset(static::$instances[Worker::class])) {
-            return static::$instances[Worker::class];
+        if ($shared) {
+            return static::sharedInstance('worker');
         }
 
-        $isDownForMaintenance = fn () => (bool) static::config()->get('app.maintenance.enable', false);
+        $isDownForMaintenance = static fn (): bool => function_exists('is_down_for_maintenance')
+            ? is_down_for_maintenance()
+            : (bool) static::config()->get('app.maintenance.enable', false);
 
         $resetScope = function () {
             $logger = static::logger();
@@ -91,12 +93,14 @@ class Services extends BaseServices
             }
         };
 
-        return static::$instances[Worker::class] = new Worker(
+        $worker = new Worker(
             static::queue(),
             static::singleton(QueueEventManager::class),
             $isDownForMaintenance,
             $resetScope,
         );
+
+        return $worker->setCache(static::cache());
     }
 
     /**
@@ -104,14 +108,14 @@ class Services extends BaseServices
      */
     public static function queueFailer(array $config = [], bool $shared = true): FailedJobProviderInterface
     {
-        if (true === $shared && isset(static::$instances[FailedJobProviderInterface::class])) {
-            return static::$instances[FailedJobProviderInterface::class];
+        if ($shared) {
+            return static::sharedInstance('queueFailer', $config);
         }
 
         $config = $config === [] ? static::config()->get('queue.failed', []) : $config;
         $driver = $config['driver'] ?? 'null';
 
-        return static::$instances[FailedJobProviderInterface::class] = match ($driver) {
+        return match ($driver) {
             'database' => new DatabaseFailedJobProvider(
                 static::singleton(ConnectionResolverInterface::class),
                 $config['database'] ?? 'default',

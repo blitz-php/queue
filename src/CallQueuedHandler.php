@@ -15,8 +15,6 @@ use __PHP_Incomplete_Class;
 use BlitzPHP\Contracts\Container\ContainerInterface;
 use BlitzPHP\Contracts\Queue\Job;
 use BlitzPHP\Contracts\Security\EncrypterInterface;
-use BlitzPHP\Queue\Exceptions\MaxAttemptsExceededException;
-use BlitzPHP\Queue\Failed\FailedJobProviderInterface;
 use BlitzPHP\Utilities\Helpers;
 use BlitzPHP\Wolke\Exceptions\ModelNotFoundException;
 use Exception;
@@ -68,11 +66,6 @@ class CallQueuedHandler
         } catch (ModelNotFoundException $e) {
             // Gérer le cas où un modèle n'est pas trouvé
             $this->handleModelNotFound($job, $e);
-        } catch (Throwable $e) {
-            // Gérer les autres exceptions
-            $this->handleException($job, $data, $e);
-
-            throw $e;
         }
     }
 
@@ -180,137 +173,6 @@ class CallQueuedHandler
     }
 
     /**
-     * Gère une exception pendant l'exécution du job
-     */
-    protected function handleException(Job $job, array $data, Throwable $e): void
-    {
-        // Si le job a déjà été marqué comme échoué, on arrête
-        if ($job->hasFailed()) {
-            return;
-        }
-
-        // Récupérer la commande pour les métadonnées
-        $command = null;
-
-        try {
-            $command = $this->getCommand($data);
-        } catch (Throwable $parseError) {
-            // Ignorer l'erreur de parsing
-        }
-
-        // Vérifier si le job a dépassé le nombre max de tentatives
-        $maxTries = $this->getMaxTries($command);
-        $attempts = $job->attempts();
-
-        if ($attempts >= $maxTries) {
-            // Marquer comme échoué
-            $job->markAsFailed();
-
-            // Appeler la méthode failed du job si elle existe
-            if ($command && method_exists($command, 'failed')) {
-                try {
-                    $command->failed($e);
-                } catch (Throwable $failedError) {
-                    // Ignorer les erreurs dans failed()
-                }
-            }
-
-            // Logger l'échec
-            logger()->error('Job failed after max attempts', [
-                'job'       => $this->getJobName($command, $data),
-                'attempts'  => $attempts,
-                'max_tries' => $maxTries,
-                'error'     => $e->getMessage(),
-                'job_id'    => $job->getJobId(),
-                'queue'     => $job->getQueue(),
-            ]);
-
-            // Enregistrer dans le provider de jobs échoués
-            $this->logFailedJob($job, $e);
-
-            // Supprimer le job
-            $job->delete();
-
-            throw new MaxAttemptsExceededException(
-                'Job failed after ' . $maxTries . ' attempts: ' . $e->getMessage(),
-                0,
-                $e,
-            );
-        }
-
-        // Calculer le backoff
-        $backoff = $this->calculateBackoff($command, $attempts);
-
-        // Relâcher le job avec backoff
-        $job->release($backoff);
-
-        logger()->warning('Job released for retry', [
-            'job'      => $this->getJobName($command, $data),
-            'attempts' => $attempts,
-            'backoff'  => $backoff,
-            'error'    => $e->getMessage(),
-            'job_id'   => $job->getJobId(),
-            'queue'    => $job->getQueue(),
-        ]);
-    }
-
-    /**
-     * Récupère le nombre max de tentatives
-     */
-    protected function getMaxTries(?object $command): int
-    {
-        if ($command === null) {
-            return config('queue.max_tries', 3);
-        }
-
-        if (method_exists($command, 'maxTries')) {
-            $maxTries = $command->maxTries();
-            if ($maxTries !== null) {
-                return (int) $maxTries;
-            }
-        }
-
-        if (property_exists($command, 'maxTries')) {
-            return (int) $command->maxTries;
-        }
-
-        return config('queue.max_tries', 3);
-    }
-
-    /**
-     * Calcule le backoff pour le retry
-     */
-    protected function calculateBackoff(?object $command, int $attempts): int
-    {
-        $backoff = 60; // Valeur par défaut
-
-        if ($command !== null) {
-            if (method_exists($command, 'backoff')) {
-                $backoffValue = $command->backoff();
-                if (is_array($backoffValue)) {
-                    $backoff = $backoffValue[$attempts - 1] ?? $backoffValue[0] ?? 60;
-                } else {
-                    $backoff = (int) $backoffValue;
-                }
-            } elseif (property_exists($command, 'backoff')) {
-                $backoffValue = $command->backoff;
-                if (is_array($backoffValue)) {
-                    $backoff = $backoffValue[$attempts - 1] ?? $backoffValue[0] ?? 60;
-                } else {
-                    $backoff = (int) $backoffValue;
-                }
-            }
-        }
-
-        // Si le backoff est 0, on utilise un backoff exponentiel
-        if ($backoff === 0) {
-            $backoff = 60 * 2 ** ($attempts - 1);
-        }
-
-        return $backoff;
-    }
-
-    /**
      * Récupère le nom du job pour les logs
      */
     protected function getJobName(?object $command, array $data): string
@@ -320,29 +182,6 @@ class CallQueuedHandler
         }
 
         return $data['commandName'] ?? $data['displayName'] ?? 'Unknown';
-    }
-
-    /**
-     * Enregistre le job comme échoué
-     */
-    protected function logFailedJob(Job $job, Throwable $e): void
-    {
-        try {
-            $failedProvider = $this->container->get(FailedJobProviderInterface::class);
-
-            $failedProvider->log(
-                $job->getConnectionName(),
-                $job->getQueue(),
-                $job->getRawBody(),
-                $e,
-            );
-        } catch (Throwable $logError) {
-            // Ignorer les erreurs de logging
-            logger()->error('Failed to log failed job', [
-                'error'  => $logError->getMessage(),
-                'job_id' => $job->getJobId(),
-            ]);
-        }
     }
 
     /**

@@ -21,7 +21,6 @@ use BlitzPHP\Queue\Exceptions\MaxAttemptsExceededException;
 use BlitzPHP\Queue\Exceptions\TimeoutExceededException;
 use BlitzPHP\Queue\Queue as QueueBase;
 use BlitzPHP\Utilities\Date;
-use Illuminate\Contracts\Debug\ExceptionHandler;
 // use BlitzPHP\Database\DetectsLostConnections; // disponible uniquement dans blitz-php/database 1.1
 use Throwable;
 
@@ -51,21 +50,24 @@ class Worker
     public const EXIT_MEMORY_LIMIT = 12;
 
     /**
+     * Clé cache du signal de redémarrage des workers.
+     */
+    public const RESTART_CACHE_KEY = 'blitzphp-queue-restart';
+
+    /**
+     * Clé cache du signal d'arrêt gracieux des workers.
+     */
+    public const STOP_CACHE_KEY = 'blitzphp-queue-stop';
+
+    /**
      * Nom du worker.
      */
-    protected ?string $name;
+    protected ?string $name = null;
 
     /**
      * Implémentation du dépôt de cache.
      */
-    protected CacheInterface $cache;
-
-    /**
-     * Gestionnaire d'exceptions (contrat Illuminate).
-     *
-     * @var ExceptionHandler
-     */
-    protected $exceptions;
+    protected ?CacheInterface $cache = null;
 
     /**
      * Callback indiquant si l'application est en maintenance.
@@ -126,18 +128,17 @@ class Worker
     /**
      * Crée un worker de file d'attente.
      *
-     * @param Manager           $manager    Instance du gestionnaire de files.
-     * @param QueueEventManager $events     Instance du gestionnaire d'événements de file.
-     * @param ExceptionHandler  $exceptions
+     * @param Manager           $manager              Instance du gestionnaire de files.
+     * @param QueueEventManager $events               Instance du gestionnaire d'événements de file.
+     * @param callable          $isDownForMaintenance Callback indiquant si l'application est en maintenance.
+     * @param callable|null     $resetScope           Callback de réinitialisation du périmètre entre deux jobs.
      */
     public function __construct(
         protected Manager $manager,
         protected QueueEventManager $events,
-        // ExceptionHandler $exceptions,
         callable $isDownForMaintenance,
         ?callable $resetScope = null,
     ) {
-        // $this->exceptions = $exceptions;
         $this->isDownForMaintenance = $isDownForMaintenance;
         $this->resetScope           = $resetScope;
     }
@@ -152,6 +153,7 @@ class Worker
         }
 
         $lastRestart = $this->getTimestampOfLastQueueRestart();
+        $lastStop    = $this->getTimestampOfLastQueueStop();
 
         [$startTime, $jobsProcessed] = [hrtime(true) / 1e9, 0];
 
@@ -160,7 +162,7 @@ class Worker
         while (true) {
             // Avant de réserver un job, on vérifie que la file n'est pas en pause.
             if (! $this->daemonShouldRun($options, $connectionName, $queue)) {
-                [$status, $reason] = $this->pauseWorker($options, $lastRestart);
+                [$status, $reason] = $this->pauseWorker($options, $lastRestart, $lastStop);
 
                 if (null !== $status) {
                     return $this->stop($status, $options, $reason);
@@ -179,7 +181,7 @@ class Worker
                 $queue,
             );
 
-            if ($supportsAsyncSignals) {
+            if ($supportsAsyncSignals && $job !== null) {
                 $this->registerTimeoutHandler($job, $options);
             }
 
@@ -196,14 +198,15 @@ class Worker
                 $this->sleep($options->sleep);
             }
 
-            if ($supportsAsyncSignals) {
+            if ($supportsAsyncSignals && $job !== null) {
                 $this->resetTimeoutHandler();
             }
 
-            // Arrêt si limite mémoire, signal de redémarrage, file vide, max jobs/temps, etc.
+            // Arrêt si limite mémoire, signal d'arrêt/redémarrage, file vide, max jobs/temps, etc.
             [$status, $reason] = $this->stopIfNecessary(
                 $options,
                 $lastRestart,
+                $lastStop,
                 $startTime,
                 $jobsProcessed,
                 $job,
@@ -274,34 +277,38 @@ class Worker
      */
     protected function daemonShouldRun(WorkerOptions $options, string $connectionName, string $queue): bool
     {
-        return ! (($this->isDownForMaintenance)() && ! $options->force)
-            || $this->paused;
+        return ! ((($this->isDownForMaintenance)() && ! $options->force) || $this->paused);
     }
 
     /**
      * Met le worker en pause pour l'itération courante.
+     *
+     * @return array{0: ?int, 1: ?WorkerStopReason}
      */
-    protected function pauseWorker(WorkerOptions $options, int $lastRestart): ?array
+    protected function pauseWorker(WorkerOptions $options, ?int $lastRestart, ?int $lastStop = null): array
     {
         $this->sleep($options->sleep > 0 ? $options->sleep : 1);
 
-        return $this->stopIfNecessary($options, $lastRestart);
+        return $this->stopIfNecessary($options, $lastRestart, $lastStop);
     }
 
     /**
      * Détermine le code de sortie si le processus doit s'arrêter.
+     *
+     * @return array{0: ?int, 1: ?WorkerStopReason}
      */
-    protected function stopIfNecessary(WorkerOptions $options, int $lastRestart, float|int $startTime = 0, int $jobsProcessed = 0, mixed $job = null): ?array
+    protected function stopIfNecessary(WorkerOptions $options, ?int $lastRestart, ?int $lastStop = null, float|int $startTime = 0, int $jobsProcessed = 0, mixed $job = null): array
     {
         return match (true) {
             $this->lostConnection                                                     => [static::EXIT_SUCCESS, WorkerStopReason::LostConnection],
             $this->shouldQuit                                                         => [static::EXIT_SUCCESS, WorkerStopReason::Interrupted],
             $this->memoryExceeded($options->memory)                                   => [static::$memoryExceededExitCode ?? static::EXIT_MEMORY_LIMIT, WorkerStopReason::MaxMemoryExceeded],
+            $this->queueShouldStop($lastStop)                                         => [static::EXIT_SUCCESS, WorkerStopReason::ReceivedStopSignal],
             $this->queueShouldRestart($lastRestart)                                   => [static::EXIT_SUCCESS, WorkerStopReason::ReceivedRestartSignal],
             $options->stopWhenEmpty && null === $job                                  => [static::EXIT_SUCCESS, WorkerStopReason::QueueEmpty],
             $options->maxTime && hrtime(true) / 1e9 - $startTime >= $options->maxTime => [static::EXIT_SUCCESS, WorkerStopReason::MaxTimeExceeded],
             $options->maxJobs && $jobsProcessed >= $options->maxJobs                  => [static::EXIT_SUCCESS, WorkerStopReason::MaxJobsExceeded],
-            default                                                                   => null,
+            default                                                                   => [null, null],
         };
     }
 
@@ -643,6 +650,37 @@ class Worker
     }
 
     /**
+     * Indique si le worker doit s'arrêter suite à un signal `queue:stop`.
+     */
+    protected function queueShouldStop(?int $lastStop): bool
+    {
+        if (! static::$restartable) {
+            return false;
+        }
+
+        return $this->getTimestampOfLastQueueStop() !== $lastStop;
+    }
+
+    /**
+     * Retourne l'horodatage du dernier signal d'arrêt (global ou ciblé par nom), ou null.
+     */
+    protected function getTimestampOfLastQueueStop(): ?int
+    {
+        if (! static::$restartable || ! $this->cache) {
+            return null;
+        }
+
+        $global   = (int) $this->cache->get(self::STOP_CACHE_KEY, 0);
+        $targeted = ($this->name !== null && $this->name !== '')
+            ? (int) $this->cache->get(self::STOP_CACHE_KEY . '-' . $this->name, 0)
+            : 0;
+
+        $latest = max($global, $targeted);
+
+        return $latest > 0 ? $latest : null;
+    }
+
+    /**
      * Indique si le worker doit redémarrer.
      */
     protected function queueShouldRestart(?int $lastRestart): bool
@@ -659,15 +697,13 @@ class Worker
      */
     protected function getTimestampOfLastQueueRestart(): ?int
     {
-        if (! static::$restartable) {
+        if (! static::$restartable || ! $this->cache) {
             return null;
         }
 
-        if ($this->cache) {
-            return (int) $this->cache->get('blitzphp-queue-restart');
-        }
+        $timestamp = (int) $this->cache->get(self::RESTART_CACHE_KEY, 0);
 
-        return null;
+        return $timestamp > 0 ? $timestamp : null;
     }
 
     /**
@@ -775,7 +811,7 @@ class Worker
     /**
      * Enregistre un callback de prélèvement des jobs.
      */
-    public static function popUsing(string $workerName, callable $callback): void
+    public static function popUsing(string $workerName, ?callable $callback): void
     {
         if (null === $callback) {
             unset(static::$popCallbacks[$workerName]);

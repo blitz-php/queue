@@ -39,7 +39,7 @@ class SyncDriver extends Queue implements QueueContract, ConnectorInterface
      */
     public static function connect(ContainerInterface $container, array $config): QueueContract
     {
-        return new self($config['after_commit'] ?? null);
+        return new self((bool) ($config['after_commit'] ?? false));
     }
 
     /**
@@ -113,8 +113,6 @@ class SyncDriver extends Queue implements QueueContract, ConnectorInterface
      */
     public function push(object|string $job, mixed $data = '', ?string $queue = null): mixed
     {
-        $job = $job instanceof Job ? $job->getJobId() : (string) $job;
-
         /*
         if ($this->shouldDispatchAfterCommit($job) &&
             $this->container->bound('db.transactions')) {
@@ -140,8 +138,9 @@ class SyncDriver extends Queue implements QueueContract, ConnectorInterface
      *
      * @throws Throwable
      */
-    protected function executeJob(string $job, mixed $data = '', ?string $queue = null): int
+    protected function executeJob(object|string $job, mixed $data = '', ?string $queue = null): int
     {
+        $queue    = $queue ?: 'sync';
         $queueJob = $this->resolveJob($this->createPayload($job, $queue, $data), $queue);
 
         $run = function () use ($queueJob): int {
@@ -176,9 +175,9 @@ class SyncDriver extends Queue implements QueueContract, ConnectorInterface
     /**
      * Résout une instance de job synchrone.
      */
-    protected function resolveJob(string $payload, string $queue): SyncJob
+    protected function resolveJob(string $payload, ?string $queue = null): SyncJob
     {
-        return new SyncJob($this->container, $payload, $this->connectionName, $queue);
+        return new SyncJob($this->container, $payload, $this->connectionName, $queue ?: 'sync');
     }
 
     /**

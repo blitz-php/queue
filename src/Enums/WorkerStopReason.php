@@ -41,9 +41,13 @@ enum WorkerStopReason: string
      */
     case QueueEmpty = 'empty';
     /**
-     * Signal de redémarrage reçu via le cache.
+     * Signal de redémarrage reçu via le cache (`queue:restart`).
      */
     case ReceivedRestartSignal = 'restart_signal';
+    /**
+     * Signal d'arrêt reçu via le cache (`queue:stop`).
+     */
+    case ReceivedStopSignal = 'stop_signal';
     /**
      * Dépassement du délai d'exécution d'un job.
      */

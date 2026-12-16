@@ -32,7 +32,7 @@ class Config
      * @param array<string, mixed>                                   $raw              Données brutes supplémentaires
      */
     public function __construct(
-        public string $default,
+        public string $default = 'database',
         public array $connections = [],
         public array $drivers = [],
         public bool $keep_failed_jobs = true,

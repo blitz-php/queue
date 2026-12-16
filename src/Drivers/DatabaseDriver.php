@@ -68,12 +68,12 @@ class DatabaseDriver extends Queue implements QueueContract, ConnectorInterface
                     $container->get(ConnectionResolverInterface::class),
                     $connection,
                 ),
-                $config['queue'],
+                $config['queue'] ?? 'default',
                 $config['after_commit'] ?? false,
             );
 
             $container->get(QueueEventManager::class)->handlerConnectionEstablished(
-                connection: $queue->getConnectionName(),
+                connection: $queue->getConnectionName() ?: ($config['connection'] ?? 'default'),
                 config: $config,
             );
 
@@ -357,7 +357,7 @@ class DatabaseDriver extends Queue implements QueueContract, ConnectorInterface
      */
     protected function markJobAsReserved(DatabaseJobRecord $job): DatabaseJobRecord
     {
-        $this->model->where('id', $job->id)->update([
+        $this->model->freshQuery()->where('id', $job->id)->update([
             'reserved_at' => $job->touch(),
             'attempts'    => $job->increment(),
         ]);
@@ -383,8 +383,8 @@ class DatabaseDriver extends Queue implements QueueContract, ConnectorInterface
         $this->model->transaction(function () use ($queue, $job, $delay) {
             $where = ['id' => $job->getJobId()];
 
-            if ($this->model/* ->lockForUpdate() */ ->where($where)->first()) {
-                $this->model->where($where)->delete();
+            if ($this->model->freshQuery()->lockForUpdate()->where($where)->first()) {
+                $this->model->freshQuery()->where($where)->delete();
             }
 
             $this->release($queue, $job->getJobRecord(), $delay);
@@ -394,9 +394,14 @@ class DatabaseDriver extends Queue implements QueueContract, ConnectorInterface
     /**
      * Supprime tous les jobs de la file.
      */
-    public function clear(string $queue): bool
+    public function clear(string $queue): int
     {
-        return $this->model->clear($this->getQueue($queue));
+        $queue   = $this->getQueue($queue);
+        $deleted = $this->model->clear($queue);
+
+        $this->eventManager()->queueCleared($this->connectionName, $queue);
+
+        return $deleted;
     }
 
     /**

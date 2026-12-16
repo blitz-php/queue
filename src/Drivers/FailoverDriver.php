@@ -153,11 +153,19 @@ class FailoverDriver extends Queue implements QueueContract, ConnectorInterface
     }
 
     /**
+     * Supprime tous les jobs de la file sur la connexion principale.
+     */
+    public function clear(string $queue): bool|int
+    {
+        return $this->manager->connection($this->connections[0])->clear($queue);
+    }
+
+    /**
      * Tente la méthode donnée sur toutes les connexions, dans l'ordre.
      *
      * @throws Throwable
      */
-    protected function attemptOnAllConnections(string $method, array $arguments, ?string $job = null): mixed
+    protected function attemptOnAllConnections(string $method, array $arguments, object|string|null $job = null): mixed
     {
         [$lastException, $failedQueues] = [null, []];
 

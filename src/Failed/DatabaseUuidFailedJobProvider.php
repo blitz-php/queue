@@ -14,6 +14,7 @@ namespace BlitzPHP\Queue\Failed;
 use BlitzPHP\Contracts\Database\ConnectionResolverInterface;
 use BlitzPHP\Database\Builder\BaseBuilder;
 use BlitzPHP\Utilities\Date;
+use BlitzPHP\Utilities\String\Uuid;
 use DateTimeInterface;
 use Throwable;
 
@@ -39,7 +40,7 @@ class DatabaseUuidFailedJobProvider implements CountableFailedJobProvider, Faile
     public function log(string $connection, string $queue, string $payload, Throwable $exception): ?string
     {
         $this->getTable()->insert([
-            'uuid'       => $uuid = json_decode($payload, true)['uuid'],
+            'uuid'       => $uuid = json_decode($payload, true)['uuid'] ?? (string) Uuid::v4(),
             'connection' => $connection,
             'queue'      => $queue,
             'payload'    => $payload,
@@ -112,12 +113,17 @@ class DatabaseUuidFailedJobProvider implements CountableFailedJobProvider, Faile
      */
     public function prune(DateTimeInterface $before): int
     {
-        $query = $this->getTable()->where('failed_at <', $before->format('Y-m-d H:i:s'));
+        $beforeDate = $before->format('Y-m-d H:i:s');
+        $platform   = strtolower((string) $this->getTable()->db()->getPlatform());
+
+        if (! in_array($platform, ['mysql', 'mariadb'], true)) {
+            return (int) $this->getTable()->where('failed_at <', $beforeDate)->delete();
+        }
 
         $totalDeleted = 0;
 
         do {
-            $deleted = $query->limit(1000)->delete();
+            $deleted = (int) $this->getTable()->where('failed_at <', $beforeDate)->limit(1000)->delete();
 
             $totalDeleted += $deleted;
         } while ($deleted !== 0);

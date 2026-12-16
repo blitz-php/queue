@@ -12,9 +12,7 @@
 namespace BlitzPHP\Queue\Commands;
 
 use BlitzPHP\Cli\Console\Command;
-use BlitzPHP\Cli\Console\Console;
 use BlitzPHP\Contracts\Cache\CacheInterface;
-use BlitzPHP\Contracts\Container\ContainerInterface;
 use BlitzPHP\Contracts\Event\EventManagerInterface;
 use BlitzPHP\Contracts\Queue\Job;
 use BlitzPHP\Queue\DTO\WorkerOptions;
@@ -24,7 +22,6 @@ use BlitzPHP\Queue\Worker;
 use BlitzPHP\Traits\Support\InteractsWithTime;
 use BlitzPHP\Utilities\Date;
 use BlitzPHP\Utilities\String\Stringable;
-use Psr\Log\LoggerInterface;
 use Throwable;
 
 /**
@@ -35,31 +32,36 @@ class Work extends Command
     use InteractsWithTime;
 
     /**
-     * @var string Groupe auquel appartient la commande
+     * {@inheritDoc}
      */
-    protected $group = 'Queue';
+    protected string $group = 'Queue';
 
     /**
-     * @var string Nom de la commande
+     * {@inheritDoc}
      */
-    protected $name = 'queue:work';
+    protected string $service = "Service de file d'attente";
 
     /**
-     * @var string Description de la commande
+     * {@inheritDoc}
      */
-    protected $description = 'Traite les jobs de la file d\'attente en mode daemon';
+    protected string $name = 'queue:work';
 
     /**
-     * @var array Arguments de la commande
+     * {@inheritDoc}
      */
-    protected $arguments = [
-        'connection' => 'Nom de la connexion de file à traiter',
+    protected string $description = 'Traite les jobs de la file d\'attente en mode daemon.';
+
+    /**
+     * {@inheritDoc}
+     */
+    protected array $arguments = [
+        'connection' => ['Nom de la connexion de file à traiter'],
     ];
 
     /**
-     * @var array Options de la commande
+     * {@inheritDoc}
      */
-    protected $options = [
+    protected array $options = [
         '--name'            => ['Nom du worker', 'default'],
         '--queue'           => ['Noms des files à traiter (séparés par des virgules)'],
         '--daemon'          => ['Exécute le worker en mode daemon (obsolète)'],
@@ -99,9 +101,14 @@ class Work extends Command
     protected ?float $latestStartedAt = null;
 
     /**
-     * Indique si les écouteurs d'événements du worker ont été enregistrés.
+     * Gestionnaire d'événements sur lequel les écouteurs du worker sont déjà enregistrés.
      */
-    private static bool $hasRegisteredListeners = false;
+    private static ?EventManagerInterface $registeredEvents = null;
+
+    /**
+     * Référence vers la commande active pour éviter la duplication des écouteurs.
+     */
+    private static ?self $activeCommand = null;
 
     /**
      * Indique si `stty` est disponible (null = pas encore sondé).
@@ -109,42 +116,38 @@ class Work extends Command
     private static ?bool $stty = null;
 
     /**
-     * Crée la commande de traitement de la file.
+     * {@inheritDoc}
      */
-    public function __construct(protected ContainerInterface $container, protected Console $app)
+    public function handle()
     {
-        parent::__construct($app, $container->get(LoggerInterface::class));
+        if (function_exists('set_time_limit')) {
+            @set_time_limit(0);
+        }
 
         $this->worker = service('worker');
-        $this->cache  = $container->get(CacheInterface::class);
-        $this->events = $container->get(EventManagerInterface::class);
-    }
-
-    /**
-     * Exécute la commande console.
-     *
-     * @return int|null
-     */
-    public function execute(array $params)
-    {
-        set_time_limit(0);
+        $this->cache  = service('cache');
+        $this->events = service('event');
 
         if ($this->downForMaintenance() && $this->option('once')) {
-            return $this->worker->sleep($this->option('sleep'));
+            $this->worker->sleep((int) $this->option('sleep', 3));
+
+            return EXIT_SUCCESS;
         }
 
         // Écoute des événements de succès / échec pour afficher la progression en console.
         $this->listenForEvents();
 
-        $connection = $this->argument('connection') ?: config('queue.default');
+        $connection = (string) ($this->argument('connection') ?: config('queue.default', 'database'));
 
         // File cible : option --queue, sinon valeur de configuration de la connexion.
         $queue = $this->getQueue($connection);
 
         if (! $this->outputUsingJson() && static::terminalHasSttyAvailable()) {
-            $this->info(
-                sprintf('Processing jobs from the [%s] %s.', $queue, (new Stringable('queue'))->plural(explode(',', $queue))),
-            );
+            $plural = count(explode(',', $queue)) > 1;
+            $this->info(sprintf(
+                $plural ? 'Traitement des jobs des files [%s]...' : 'Traitement des jobs de la file [%s]...',
+                $queue,
+            ))->eol();
         }
 
         return $this->runWorker(
@@ -156,16 +159,18 @@ class Work extends Command
     /**
      * Lance l'instance du worker.
      */
-    protected function runWorker(string $connection, string $queue): ?int
+    protected function runWorker(string $connection, string $queue): int
     {
-        return $this->worker
-            ->setName($this->option('name', 'default'))
+        $result = $this->worker
+            ->setName((string) $this->option('name', 'default'))
             ->setCache($this->cache)
             ->{$this->option('once') ? 'runNextJob' : 'daemon'}(
                 $connection,
                 $queue,
-                $this->gatherWorkerOptions()
+                $this->gatherWorkerOptions(),
             );
+
+        return is_int($result) ? $result : EXIT_SUCCESS;
     }
 
     /**
@@ -174,17 +179,17 @@ class Work extends Command
     protected function gatherWorkerOptions(): WorkerOptions
     {
         return new WorkerOptions(
-            $this->option('name', 'default'),
-            max($this->option('backoff', 0), $this->option('delay', 0)),
-            $this->option('memory', 128),
-            $this->option('timeout', 60),
-            $this->option('sleep', 3),
-            $this->option('tries', 1),
-            $this->option('force', false),
-            $this->option('stop-when-empty', false),
-            $this->option('max-jobs', 0),
-            $this->option('max-time', 0),
-            $this->option('rest', 0),
+            (string) $this->option('name', 'default'),
+            max((int) $this->option('backoff', 0), (int) $this->option('delay', 0)),
+            (int) $this->option('memory', 128),
+            (int) $this->option('timeout', 60),
+            (int) $this->option('sleep', 3),
+            (int) $this->option('tries', 1),
+            (bool) $this->option('force', false),
+            (bool) $this->option('stop-when-empty', false),
+            (int) $this->option('max-jobs', 0),
+            (int) $this->option('max-time', 0),
+            (int) $this->option('rest', 0),
         );
     }
 
@@ -193,29 +198,34 @@ class Work extends Command
      */
     protected function listenForEvents(): void
     {
-        if (static::$hasRegisteredListeners) {
+        static::$activeCommand = $this;
+
+        if (static::$registeredEvents === $this->events) {
             return;
         }
 
-        $this->events->on(QueueEventManager::JOB_PROCESSING, function (QueueEvent $event) {
-            $this->writeOutput($event->job, 'starting');
+        $this->events->on(QueueEventManager::JOB_PROCESSING, static function (QueueEvent $event) {
+            static::$activeCommand?->writeOutput($event->job, 'starting');
         });
 
-        $this->events->on(QueueEventManager::JOB_PROCESSED, function (QueueEvent $event) {
-            $this->writeOutput($event->job, 'success');
+        $this->events->on(QueueEventManager::JOB_PROCESSED, static function (QueueEvent $event) {
+            static::$activeCommand?->writeOutput($event->job, 'success');
         });
 
-        $this->events->on(QueueEventManager::JOB_RELEASED_AFTER_EXCEPTION, function (QueueEvent $event) {
-            $this->writeOutput($event->job, 'released_after_exception');
+        $this->events->on(QueueEventManager::JOB_RELEASED_AFTER_EXCEPTION, static function (QueueEvent $event) {
+            static::$activeCommand?->writeOutput($event->job, 'released_after_exception');
         });
 
-        $this->events->on(QueueEventManager::JOB_FAILED, function (QueueEvent $event) {
-            $this->writeOutput($event->job, 'failed', $event->exception);
+        $this->events->on(QueueEventManager::JOB_FAILED, static function (QueueEvent $event) {
+            if (static::$activeCommand === null) {
+                return;
+            }
 
-            $this->logFailedJob($event);
+            static::$activeCommand->writeOutput($event->job, 'failed', $event->exception);
+            static::$activeCommand->logFailedJob($event);
         });
 
-        static::$hasRegisteredListeners = true;
+        static::$registeredEvents = $this->events;
     }
 
     /**
@@ -237,7 +247,7 @@ class Work extends Command
      */
     protected function writeOutputForCli(Job $job, string $status): void
     {
-        $isVerbose = $this->option('verbose');
+        $isVerbose = (bool) $this->option('verbose');
 
         $first = sprintf(
             '%s %s %s',
@@ -245,7 +255,7 @@ class Work extends Command
             $job->resolveName(),
             ! $isVerbose ? '' : sprintf(
                 '%s %s',
-                $this->color->comment($job->getJobId()),
+                $this->color->comment((string) $job->getJobId()),
                 $this->color->info($job->getConnectionName() . ' ' . $job->getQueue()),
             ),
         );
@@ -253,18 +263,17 @@ class Work extends Command
         if ($status === 'starting') {
             $this->latestStartedAt = microtime(true);
 
-            $second = $this->color->warn('RUNNING', ['bold' => 1]);
+            $second = $this->color->warn('EN COURS', ['bold' => 1]);
         } else {
-            $runTime = (microtime(true) - $this->latestStartedAt) * 1000;
-            $runTime = (float) number_format($runTime, 2, '.', '');
-
-            $memory = $isVerbose ? round(memory_get_usage(true) / 1024 / 1024, 1) . 'MB' : '';
+            $startedAt = $this->latestStartedAt ?? microtime(true);
+            $runTime   = (float) number_format((microtime(true) - $startedAt) * 1000, 2, '.', '');
+            $memory    = $isVerbose ? round(memory_get_usage(true) / 1024 / 1024, 1) . 'MB' : '';
 
             $second = $this->color->comment("{$runTime} ms" . ($memory ? " {$memory}" : '') . ' ');
             $second .= match ($status) {
-                'success'                  => $this->color->ok('DONE', ['bold' => 1]),
-                'released_after_exception' => $this->color->warn('FAIL', ['bold' => 1]),
-                default                    => $this->color->error('FAIL', ['bold' => 1]),
+                'success'                  => $this->color->ok('TERMINE', ['bold' => 1]),
+                'released_after_exception' => $this->color->warn('RELANCE', ['bold' => 1]),
+                default                    => $this->color->error('ECHEC', ['bold' => 1]),
             };
         }
 
@@ -273,10 +282,8 @@ class Work extends Command
 
     /**
      * Affiche l'état du worker au format JSON.
-     *
-     * @param mixed $status
      */
-    protected function writeOutputAsJson(Job $job, $status, ?Throwable $exception = null): void
+    protected function writeOutputAsJson(Job $job, string $status, ?Throwable $exception = null): void
     {
         $log = array_filter([
             'level'      => $status === 'starting' || $status === 'success' ? 'info' : 'warning',
@@ -296,15 +303,17 @@ class Work extends Command
             'exception' => $exception ? $exception::class : '',
             'message'   => $exception?->getMessage(),
             'timestamp' => $this->now()->format('Y-m-d\TH:i:s.uP'),
-        ]);
+        ], static fn ($value) => $value !== '' && $value !== null);
 
         if ($status === 'starting') {
             $this->latestStartedAt = microtime(true);
         } else {
-            $log['duration'] = round(microtime(true) - $this->latestStartedAt, 6);
+            $log['duration'] = round(microtime(true) - ($this->latestStartedAt ?? microtime(true)), 6);
         }
 
-        $this->json($log);
+        $this->writer->raw(
+            json_encode($log, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . PHP_EOL,
+        );
     }
 
     /**
@@ -326,6 +335,10 @@ class Work extends Command
      */
     protected function logFailedJob(QueueEvent $event): void
     {
+        if (! config('queue.keep_failed_jobs', true)) {
+            return;
+        }
+
         service('queueFailer')->log(
             $event->connection,
             $event->job->getQueue(),
@@ -339,10 +352,10 @@ class Work extends Command
      */
     protected function getQueue(string $connection): string
     {
-        return $this->option('queue') ?: config(
+        return (string) ($this->option('queue') ?: config(
             "queue.connections.{$connection}.queue",
             'default',
-        );
+        ));
     }
 
     /**
@@ -350,9 +363,13 @@ class Work extends Command
      */
     protected function downForMaintenance(): bool
     {
-        return $this->option('force')
-            ? false
-            : config('app.maintenance.enable', false); // $this->laravel->isDownForMaintenance();
+        if ((bool) $this->option('force')) {
+            return false;
+        }
+
+        return function_exists('is_down_for_maintenance')
+            ? is_down_for_maintenance()
+            : (bool) config('app.maintenance.enable', false);
     }
 
     /**
@@ -368,7 +385,7 @@ class Work extends Command
      */
     public static function flushState(): void
     {
-        static::$hasRegisteredListeners = false;
+        static::$activeCommand = null;
     }
 
     /**

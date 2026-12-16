@@ -13,6 +13,7 @@ namespace BlitzPHP\Queue\Failed;
 
 use BlitzPHP\Utilities\Date;
 use BlitzPHP\Utilities\Iterable\Collection;
+use BlitzPHP\Utilities\String\Uuid;
 use Closure;
 use DateTimeInterface;
 use Throwable;
@@ -36,10 +37,10 @@ class FileFailedJobProvider implements CountableFailedJobProvider, FailedJobProv
     /**
      * Enregistre un job échoué dans le stockage.
      */
-    public function log(string $connection, string $queue, string $payload, Throwable $exception): ?int
+    public function log(string $connection, string $queue, string $payload, Throwable $exception): int|string|null
     {
         return $this->lock(function () use ($connection, $queue, $payload, $exception) {
-            $id = json_decode($payload, true)['uuid'];
+            $id = json_decode($payload, true)['uuid'] ?? (string) Uuid::v4();
 
             $jobs = $this->read();
 
@@ -109,7 +110,15 @@ class FileFailedJobProvider implements CountableFailedJobProvider, FailedJobProv
      */
     public function flush(?int $hours = null): void
     {
-        $this->prune(Date::now()->subHours($hours ?: 0));
+        if (null === $hours) {
+            $this->lock(function () {
+                $this->write([]);
+            });
+
+            return;
+        }
+
+        $this->prune(Date::now()->subHours($hours));
     }
 
     /**
@@ -170,6 +179,10 @@ class FileFailedJobProvider implements CountableFailedJobProvider, FailedJobProv
      */
     protected function write(array $jobs): void
     {
+        if (! is_dir($dir = dirname($this->path))) {
+            mkdir($dir, 0777, true);
+        }
+
         file_put_contents(
             $this->path,
             json_encode($jobs, JSON_PRETTY_PRINT),

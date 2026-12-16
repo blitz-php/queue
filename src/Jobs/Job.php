@@ -183,13 +183,13 @@ abstract class Job
     /**
      * Indique si la transaction SQL courante doit être annulée jusqu'au niveau zéro.
      */
-    protected function shouldRollBackDatabaseTransaction(Throwable $e): bool
+    protected function shouldRollBackDatabaseTransaction(?Throwable $e): bool
     {
-        $config = config('queue.failed');
+        $config = (array) config('queue.failed', []);
 
         return $e instanceof TimeoutExceededException
-            && $config['database']
-            && in_array($config['driver'], ['database', 'database-uuids'], true)
+            && ! empty($config['database'])
+            && in_array($config['driver'] ?? null, ['database', 'database-uuids'], true)
             && $this->container->bound(ConnectionResolverInterface::class);
     }
 
