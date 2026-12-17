@@ -2,6 +2,22 @@
 
 Toutes les modifications notables apportées à `BlitzPHP - Queue` seront documentées dans ce fichier.
 
+## 1.0.1 - 2026-12-17
+
+<!-- Release notes generated using configuration in .github/release.yml at 1.x -->
+### What's Changed
+
+#### Others (Only for checking. Remove this category)
+
+* docs: mise à jour du CHANGELOG pour 1.0.0 by @github-actions\[bot\] in https://github.com/blitz-php/queue/pull/8
+* chore(testing): remplacement de kahlan par blitz-php/spec ^1.0 by @dimtrovich in https://github.com/blitz-php/queue/pull/9
+
+### New Contributors
+
+* @github-actions\[bot\] made their first contribution in https://github.com/blitz-php/queue/pull/8
+
+**Full Changelog**: https://github.com/blitz-php/queue/compare/1.0.0...1.0.1
+
 ## 1.0.0 - 2026-12-16
 
 <!-- Release notes generated using configuration in .github/release.yml at 1.x -->
